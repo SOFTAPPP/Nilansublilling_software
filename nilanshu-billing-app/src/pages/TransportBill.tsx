@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../store/useStore';
 import { getNextBillNumber } from '../utils/billNumber';
 
+const DEFAULT_MATERIAL = 'CHILDREN BOOK';
+
 export default function TransportBill({ viewBill }: { viewBill?: any }) {
   const { parties, transporters, createBill, updateBill, showDialog, settings } = useStore();
   const [showPaidStamp, setShowPaidStamp] = React.useState(false);
@@ -30,7 +32,8 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
   // Packet fields
   const [totalPacket, setTotalPacket] = useState('');
   const [value, setValue] = useState('');
-  const [material, setMaterial] = useState('');
+  // Pre-filled because almost every parcel is children's books; still editable per bill
+  const [material, setMaterial] = useState(DEFAULT_MATERIAL);
 
   // Custom Company Name override
   const [customCompanyName, setCustomCompanyName] = useState('');
@@ -298,7 +301,7 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
                   getNextBillNumber('TRN-').then(setBillNo);
                   setBuyerName(''); setBuyerProprietor(''); setBuyerAddress(''); setBuyerDistrict(''); setBuyerPin(''); setBuyerState(''); setBuyerMob('');
                   setTransporterName(''); setTransporterAddress(''); setTransporterPhone(''); setVehicleNo(''); setRoute('');
-                  setTotalPacket(''); setValue(''); setMaterial('');
+                  setTotalPacket(''); setValue(''); setMaterial(DEFAULT_MATERIAL);
                   setPartyId(null); setTransporterId(null);
                   setHasUnsavedChanges(true);
                 }}

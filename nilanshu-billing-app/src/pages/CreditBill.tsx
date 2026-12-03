@@ -17,7 +17,8 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
 
   // Invoice Meta
   const [invoiceMeta, setInvoiceMeta] = useState({
-    deliveryNote: '', termsOfPayment: '', refNo: '', otherRef: '', dispatchDocNo: '', deliveryNoteDate: '', dispatchedThrough: '', destination: '', termsOfDelivery: '', orderDate: ''
+    deliveryNote: '', termsOfPayment: '', refNo: '', otherRef: '', dispatchDocNo: '', deliveryNoteDate: '', dispatchedThrough: '', destination: '', termsOfDelivery: '', orderDate: '',
+    hidePreviousDue: false,
   });
 
   // Buyer Details
@@ -94,7 +95,8 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
       }
       let parsedMeta = {
         deliveryNote: '', destination: '', dispatchedThrough: '', termsOfPayment: '',
-        refNo: '', otherRef: '', dispatchDocNo: '', deliveryNoteDate: '', termsOfDelivery: '', orderDate: ''
+        refNo: '', otherRef: '', dispatchDocNo: '', deliveryNoteDate: '', termsOfDelivery: '', orderDate: '',
+        hidePreviousDue: false,
       };
       if (viewBill.lrNo) {
         try {
@@ -210,9 +212,15 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
   // A return note only states the value of the goods taken back; the backend deducts
   // it from the party's due. Adding the old due (or a payment) to it makes no sense.
   const isReturn = type === 'return';
-  const addedAmount = isReturn ? 0 : Number(advanceAmount) || 0;
+  // The user can leave the old due/advance off this bill; it only changes what the bill
+  // shows and totals, the party's ledger balance is the same either way
+  const includePreviousDue = !isReturn && !invoiceMeta.hidePreviousDue;
+  const previousDueApplied = includePreviousDue ? partyOutstanding : 0;
+  // Payment taken now can clear this bill and the old due, but never more than is payable
+  const maxPayment = Math.max(0, grandTotal + previousDueApplied);
+  const addedAmount = isReturn ? 0 : Math.min(Number(advanceAmount) || 0, maxPayment);
   // An advance larger than this bill leaves nothing to pay, never a negative total
-  const netPayable = isReturn ? grandTotal : Math.max(0, grandTotal + partyOutstanding - addedAmount);
+  const netPayable = isReturn ? grandTotal : Math.max(0, grandTotal + previousDueApplied - addedAmount);
 
   // Validate invoice number on change - check for duplicates
   const handleInvoiceNoChange = async (val: string) => {
@@ -417,6 +425,7 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
                   setConsigneeName('');
                   setConsigneeAddress('');
                   setPartyDiscount(0);
+                  setInvoiceMeta(m => ({ ...m, hidePreviousDue: false }));
                   getNextBillNumber('INV-').then(setInvoiceNo);
                   setHasUnsavedChanges(true);
                 }}
@@ -464,7 +473,7 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
       </div>
 
       {/* Bill Canvas */}
-      <div className="a4-page border-2 border-border relative flex flex-col">
+      <div className="a4-page border-2 border-border print:border-black relative flex flex-col">
 
         {/* Stamps overlay */}
         {showPaidStamp && (
@@ -789,7 +798,27 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
               {roundOff.toFixed(2)}
             </div>
           </div>
-          {!isReturn && partyOutstanding > 0 && (
+          {!isReturn && partyOutstanding !== 0 && (
+            <div className="flex border-t border-black text-xs no-print">
+              <label className="w-full flex justify-end items-center gap-2 pr-4 py-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includePreviousDue}
+                  onChange={e => {
+                    setInvoiceMeta({ ...invoiceMeta, hidePreviousDue: !e.target.checked });
+                    // Keep the payment box within what is payable once the old due is added or removed
+                    const newMax = Math.max(0, grandTotal + (e.target.checked ? partyOutstanding : 0));
+                    if (Number(advanceAmount) > newMax) setAdvanceAmount(newMax > 0 ? String(newMax) : '');
+                  }}
+                  className="w-4 h-4 accent-blue-600"
+                />
+                <span className="font-medium">
+                  Add {partyOutstanding > 0 ? 'previous due' : 'previous advance'} ({Math.abs(partyOutstanding).toFixed(2)}) to this bill
+                </span>
+              </label>
+            </div>
+          )}
+          {includePreviousDue && partyOutstanding > 0 && (
             <div className="flex border-t-2 border-black text-sm font-bold bg-muted/50 print:bg-transparent">
               <div className="w-[85%] text-right pr-4 py-1 border-r border-black">
                 Add: Previous Due
@@ -799,7 +828,7 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
               </div>
             </div>
           )}
-          {!isReturn && partyOutstanding < 0 && (
+          {includePreviousDue && partyOutstanding < 0 && (
             <div className="flex border-t-2 border-black text-sm font-bold bg-muted/50 print:bg-transparent">
               <div className="w-[85%] text-right pr-4 py-1 border-r border-black">
                 Less: Previous Advance
@@ -819,16 +848,16 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
                   type="number" 
                   value={advanceAmount} 
                   onChange={e => {
-                    const val = e.target.value;
-                    if (Number(val) > grandTotal) {
-                      setAdvanceAmount(grandTotal.toString());
+                    const val = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (Number(val) > maxPayment) {
+                      setAdvanceAmount(maxPayment.toString());
                     } else if (Number(val) < 0) {
                       setAdvanceAmount('0');
                     } else {
                       setAdvanceAmount(val);
                     }
                   }}
-                  max={grandTotal}
+                  max={maxPayment}
                   min="0"
                   className="w-24 px-2 py-0.5 border border-border rounded text-center outline-none bg-background text-foreground font-bold" 
                   placeholder="0.00"

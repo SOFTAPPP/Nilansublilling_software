@@ -238,7 +238,7 @@ export default function QuickBill({ viewBill }: { viewBill?: any }) {
       </div>
 
       {/* Bill Canvas */}
-      <div className="a4-page border border-border p-6 relative flex flex-col">
+      <div className="a4-page border border-border print:border-black p-6 relative flex flex-col">
 
         <div className="text-center flex flex-col items-center relative px-2 pt-2 pb-0.5 border-b-2 border-black">
           <img src="/logo.png" alt="Logo" className="absolute left-2 top-2 w-20 h-20 object-contain" />
