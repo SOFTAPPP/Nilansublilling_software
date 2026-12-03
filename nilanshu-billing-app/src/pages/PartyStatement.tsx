@@ -43,7 +43,13 @@ export default function PartyStatement() {
 
   const handlePartyLookup = (val: string) => {
     setPartySearch(val);
-    const found = parties.find(p => p.name.toLowerCase() === val.toLowerCase() || p.phone === val);
+    const trimmed = val.trim();
+    const found = trimmed
+      ? parties.find(p =>
+          p.name.toLowerCase() === trimmed.toLowerCase() ||
+          (p.phone && p.phone.trim() === trimmed)
+        )
+      : undefined;
     if (found) {
       setSelectedPartyId(found.id);
     } else {
@@ -303,19 +309,20 @@ export default function PartyStatement() {
               {partyDropdownOpen && parties.filter(p => {
                 const isSelectedMatch = selectedPartyId && parties.find(x => x.id === selectedPartyId)?.name === partySearch;
                 if (isSelectedMatch) return true;
-                return p.name.toLowerCase().includes(partySearch.toLowerCase()) || p.phone.includes(partySearch);
+                return p.name.toLowerCase().includes(partySearch.toLowerCase()) || (p.phone || '').includes(partySearch);
               }).length > 0 && (
                 <div className="absolute top-full left-0 mt-2 w-full bg-white dark:bg-card border border-slate-100 dark:border-slate-700 shadow-xl rounded-xl z-50 max-h-60 overflow-y-auto no-print text-sm text-left ring-1 ring-black/5">
                   {parties.filter(p => {
                     const isSelectedMatch = selectedPartyId && parties.find(x => x.id === selectedPartyId)?.name === partySearch;
                     if (isSelectedMatch) return true;
-                    return p.name.toLowerCase().includes(partySearch.toLowerCase()) || p.phone.includes(partySearch);
+                    return p.name.toLowerCase().includes(partySearch.toLowerCase()) || (p.phone || '').includes(partySearch);
                   }).map(p => (
                     <div
                       key={p.id}
                       className="px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer transition-colors border-b border-slate-50 dark:border-slate-700 last:border-0"
                       onClick={() => {
-                        handlePartyLookup(p.name);
+                        setPartySearch(p.name);
+                        setSelectedPartyId(p.id);
                         setPartyDropdownOpen(false);
                       }}
                     >

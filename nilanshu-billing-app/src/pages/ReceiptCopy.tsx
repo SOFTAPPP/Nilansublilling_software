@@ -3,6 +3,7 @@ import { useStore } from '../store/useStore';
 import { getLocalDateString } from '../utils/dateUtils';
 import { getNextBillNumber } from '../utils/billNumber';
 import { numberToWords } from '../utils/numberToWords';
+import { sendBillWhatsApp } from '../utils/billPdf';
 
 export default function ReceiptCopy({ viewBill }: { viewBill?: any }) {
   const { parties, settings, updateSettings, createBill, showDialog } = useStore();
@@ -22,6 +23,8 @@ export default function ReceiptCopy({ viewBill }: { viewBill?: any }) {
   const [paymentDropdownOpen, setPaymentDropdownOpen] = useState(false);
   const partyDropdownRef = useRef<HTMLDivElement>(null);
   const paymentDropdownRef = useRef<HTMLDivElement>(null);
+  const billCanvasRef = useRef<HTMLDivElement>(null);
+  const [sendingWa, setSendingWa] = useState(false);
   useEffect(() => {
     getNextBillNumber('RCP-').then(setReceiptNo);
   }, []);
@@ -216,6 +219,31 @@ export default function ReceiptCopy({ viewBill }: { viewBill?: any }) {
     }
   };
 
+  const handleSendWhatsApp = async () => {
+    if (!buyerMob) {
+      showDialog({ title: 'Missing Info', message: "Please enter customer's mobile number first.", type: 'alert' });
+      return;
+    }
+    if (!billCanvasRef.current) return;
+    setSendingWa(true);
+    try {
+      await sendBillWhatsApp({
+        element: billCanvasRef.current,
+        phone: buyerMob,
+        billType: 'receipt',
+        billNo: receiptNo || 'N/A',
+        buyerName: customerName,
+        amount,
+      });
+      showDialog({ title: 'WhatsApp Sent', message: `WhatsApp Receipt PDF sent to ${customerName || 'customer'}!`, type: 'alert' });
+    } catch (err: any) {
+      console.error(err);
+      showDialog({ title: 'WhatsApp Failed', message: err.message || 'Failed to send WhatsApp', type: 'alert' });
+    } finally {
+      setSendingWa(false);
+    }
+  };
+
   const receiptContent = (copyLabel: string) => (
     <div className="border-2 border-blue-500 print:border-blue-800 p-6 bg-card text-foreground print:bg-white print:text-black" style={{ width: '100%', fontFamily: 'serif' }}>
       
@@ -361,6 +389,7 @@ export default function ReceiptCopy({ viewBill }: { viewBill?: any }) {
             className="border border-border px-3 py-2 rounded-lg text-sm bg-background w-32"
           />
           <button onClick={handleSendSMS} className="bg-amber-500 text-white px-4 py-2 rounded-lg font-bold text-sm hover:bg-amber-600 transition-colors">Send SMS</button>
+          <button onClick={handleSendWhatsApp} disabled={sendingWa} className="bg-emerald-600 text-white px-4 py-2 rounded-lg font-bold text-sm hover:bg-emerald-700 transition-colors disabled:opacity-50">{sendingWa ? 'Sending PDF...' : 'Send WhatsApp'}</button>
           <button onClick={handleNew} className="bg-gray-500 text-white px-4 py-2 rounded-lg font-bold text-sm hover:bg-gray-600 transition-colors">New</button>
           <button onClick={handleSave} disabled={isSaved || !!viewBill} className="bg-primary text-primary-foreground px-4 py-2 rounded-lg font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed">{isSaved ? 'Saved' : 'Save'}</button>
           <button onClick={handlePrint} className="bg-secondary text-secondary-foreground px-4 py-2 rounded-lg font-bold text-sm">Print</button>
@@ -369,7 +398,7 @@ export default function ReceiptCopy({ viewBill }: { viewBill?: any }) {
 
       {/* Printable Receipt - Single copy */}
       <div className="print:block" style={{ pageBreakInside: 'avoid' }}>
-        <div className="w-[210mm] print:w-full print:max-w-[190mm] print:my-4 mx-auto space-y-6 print:space-y-4">
+        <div ref={billCanvasRef} className="w-[210mm] print:w-full print:max-w-[190mm] print:my-4 mx-auto space-y-6 print:space-y-4">
           {receiptContent('')}
         </div>
       </div>

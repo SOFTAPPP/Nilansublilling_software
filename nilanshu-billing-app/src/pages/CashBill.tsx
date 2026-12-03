@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { BillEngine } from '../components/BillEngine/BillEngine';
-import { BillLineItem, useStore } from '../store/useStore';
+import { BillLineItem, Party, useStore } from '../store/useStore';
 import { checkBillNumberExists, getNextBillNumber, getNextBillNumberSync } from '../utils/billNumber';
 import { getLocalDateString } from '../utils/dateUtils';
 import { numberToWords } from '../utils/numberToWords';
 import { balanceBeforeBill } from '../utils/partyBalance';
+import { sendBillWhatsApp } from '../utils/billPdf';
 
 export default function CashBill({ viewBill }: { viewBill?: any }) {
   const { settings, updateSettings, createBill, updateBill, parties, showDialog } = useStore();
@@ -25,6 +26,8 @@ export default function CashBill({ viewBill }: { viewBill?: any }) {
   const [defaultDiscount, setDefaultDiscount] = useState<number>(0);
   const [advanceAmount, setAdvanceAmount] = useState<string>('');
   const partyDropdownRef = useRef<HTMLDivElement>(null);
+  const billCanvasRef = useRef<HTMLDivElement>(null);
+  const [sendingWa, setSendingWa] = useState(false);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -96,14 +99,24 @@ export default function CashBill({ viewBill }: { viewBill?: any }) {
     }));
   };
 
+  const selectParty = (foundParty: Party) => {
+    setPartyName(foundParty.name);
+    setPartyId(foundParty.id);
+    const discount = foundParty.discountPercentage || 0;
+    applyGlobalDiscount(discount);
+  };
+
   const handlePartyLookup = (val: string) => {
     setPartyName(val);
-    const foundParty = parties.find(p => p.phone === val || p.name.toLowerCase() === val.toLowerCase());
+    const trimmed = val.trim();
+    const foundParty = trimmed
+      ? parties.find(p =>
+          (p.phone && p.phone.trim() === trimmed) ||
+          p.name.toLowerCase() === trimmed.toLowerCase()
+        )
+      : undefined;
     if (foundParty) {
-      setPartyName(foundParty.name);
-      setPartyId(foundParty.id);
-      const discount = foundParty.discountPercentage || 0;
-      applyGlobalDiscount(discount);
+      selectParty(foundParty);
     } else {
       setPartyId(null);
       applyGlobalDiscount(0);
@@ -261,6 +274,91 @@ export default function CashBill({ viewBill }: { viewBill?: any }) {
     }
   };
 
+  const sendSmsToPhone = async (phone: string) => {
+    try {
+      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+      if (cleanPhone.length !== 10) throw new Error('Invalid phone number format');
+
+      const { formatBillMessage } = await import('../utils/smsFormatter');
+      const message = formatBillMessage({
+        companyName: settings.companyName || 'NILANSU PUBLICATION',
+        billType: 'CASH MEMO',
+        billNo: memoNo || 'N/A',
+        buyerName: partyName,
+        items,
+        subtotal: totalAmount,
+        discount: discountTotal,
+        grandTotal,
+      });
+
+      const baseUrl = import.meta.env.VITE_API_URL || 'http://72.61.231.155:5004/api';
+      const response = await fetch(`${baseUrl}/sms/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cleanPhone, message })
+      });
+
+      if (response.ok) {
+        showDialog({ title: 'SMS Sent', message: `SMS sent to +91 ${cleanPhone} successfully!`, type: 'alert' });
+      } else {
+        const errorData = await response.json();
+        throw new Error(errorData.details?.message || errorData.error || 'Failed to send SMS');
+      }
+    } catch (err: any) {
+      showDialog({ title: 'SMS Failed', message: err.message, type: 'alert' });
+    }
+  };
+
+  const handleSendSMS = () => {
+    const savedPhone = partyId ? parties.find(p => p.id === partyId)?.phone : '';
+    if (savedPhone) {
+      sendSmsToPhone(savedPhone);
+      return;
+    }
+    showDialog({
+      title: 'Send SMS',
+      message: 'Enter customer phone number:',
+      type: 'prompt',
+      defaultValue: '+91 ',
+      onConfirm: (phone?: string) => { if (phone) sendSmsToPhone(phone); }
+    });
+  };
+
+  const sendWhatsAppToPhone = async (phone: string) => {
+    if (!billCanvasRef.current) return;
+    setSendingWa(true);
+    try {
+      await sendBillWhatsApp({
+        element: billCanvasRef.current,
+        phone,
+        billType: 'cash',
+        billNo: memoNo || 'N/A',
+        buyerName: partyName,
+        amount: grandTotal,
+      });
+      showDialog({ title: 'WhatsApp Sent', message: `WhatsApp bill PDF sent to ${partyName || 'customer'}!`, type: 'alert' });
+    } catch (err: any) {
+      showDialog({ title: 'WhatsApp Failed', message: err.message || 'Failed to send WhatsApp', type: 'alert' });
+    } finally {
+      setSendingWa(false);
+    }
+  };
+
+  const handleSendWhatsApp = () => {
+    const savedPhone = partyId ? parties.find(p => p.id === partyId)?.phone : '';
+    if (savedPhone) {
+      sendWhatsAppToPhone(savedPhone);
+      return;
+    }
+    showDialog({
+      title: 'Send WhatsApp PDF',
+      message: 'Enter customer WhatsApp number:',
+      type: 'prompt',
+      defaultValue: '+91 ',
+      onConfirm: (phone?: string) => { if (phone) sendWhatsAppToPhone(phone); }
+    });
+  };
+
   return (
     <div className="p-4 md:p-8 min-h-screen flex flex-col items-center overflow-x-auto w-full">
       <div className="mb-6 w-[210mm] flex-shrink-0 flex justify-between items-center no-print">
@@ -294,6 +392,16 @@ export default function CashBill({ viewBill }: { viewBill?: any }) {
           <button onClick={() => setShowPaidStamp(!showPaidStamp)} className="whitespace-nowrap border border-green-600 text-green-700 px-4 py-2 rounded-lg hover:bg-green-50 dark:hover:bg-green-900/30 font-medium shadow-sm transition-colors text-sm bg-background">
             Paid Stamp
           </button>
+          <button onClick={handleSendSMS} className="whitespace-nowrap bg-amber-500 text-white px-4 py-2 rounded-lg hover:bg-amber-600 font-medium shadow-sm transition-colors text-sm no-print">
+            Send SMS
+          </button>
+          <button
+            onClick={handleSendWhatsApp}
+            disabled={sendingWa}
+            className="whitespace-nowrap bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 font-medium shadow-sm transition-colors text-sm disabled:opacity-50 no-print"
+          >
+            {sendingWa ? 'Sending PDF...' : 'Send WhatsApp'}
+          </button>
           <button 
             onClick={handlePrint} 
             disabled={!viewBill && (hasUnsavedChanges || !createdBillId)}
@@ -305,7 +413,7 @@ export default function CashBill({ viewBill }: { viewBill?: any }) {
       </div>
 
       {/* Bill Canvas */}
-      <div className="a4-page relative flex flex-col p-4 print:p-2">
+      <div ref={billCanvasRef} className="a4-page relative flex flex-col p-4 print:p-2">
 
         {/* Stamps overlay */}
         {showPaidStamp && (
@@ -387,22 +495,19 @@ export default function CashBill({ viewBill }: { viewBill?: any }) {
               {partyDropdownOpen && parties.filter(p => {
                 const isSelectedMatch = partyId && parties.find(x => x.id === partyId)?.name === partyName;
                 if (isSelectedMatch) return true;
-                return p.name.toLowerCase().includes(partyName.toLowerCase()) || p.phone.includes(partyName);
+                return p.name.toLowerCase().includes(partyName.toLowerCase()) || (p.phone || '').includes(partyName);
               }).length > 0 && (
                   <div className="absolute top-full left-0 mt-2 w-full bg-background border border-border shadow-2xl rounded-lg z-50 max-h-60 overflow-y-auto no-print text-sm">
                     {parties.filter(p => {
                       const isSelectedMatch = partyId && parties.find(x => x.id === partyId)?.name === partyName;
                       if (isSelectedMatch) return true;
-                      return p.name.toLowerCase().includes(partyName.toLowerCase()) || p.phone.includes(partyName);
+                      return p.name.toLowerCase().includes(partyName.toLowerCase()) || (p.phone || '').includes(partyName);
                     }).map(p => (
                       <div
                         key={p.id}
                         className="px-4 py-3 hover:bg-primary/10 cursor-pointer transition-colors border-b border-border/50 last:border-0 flex justify-between items-center"
                         onClick={() => {
-                          setPartyName(p.name);
-                          setPartyId(p.id);
-                          const customerDiscount = p.discountPercentage || 0;
-                          applyGlobalDiscount(customerDiscount);
+                          selectParty(p);
                           setPartyDropdownOpen(false);
                         }}
                       >

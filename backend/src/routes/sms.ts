@@ -1,8 +1,79 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
 const router = Router();
+
+const DEFAULT_FAST2SMS_KEY =
+  'NqjXPDsnrrUNzyEHbYXzinP5WEk2grbboMAFHVoAHoRg0rolIulatMOL6o2i8xuuopyG6rY6mmD4i31T';
+
+const PDF_DIR = path.join(__dirname, '../../generated_pdfs');
+const PDF_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+function getFast2SmsKey(): string {
+  return process.env.FAST2SMS_API_KEY || DEFAULT_FAST2SMS_KEY;
+}
+
+function getLogFile(): string {
+  return path.join(__dirname, '../../../sms_logs.txt');
+}
+
+function appendLog(line: string) {
+  try {
+    fs.appendFileSync(getLogFile(), `${line}\n`, 'utf8');
+  } catch {
+    // Non-fatal if log dir is read-only
+  }
+}
+
+function ensurePdfDir() {
+  if (!fs.existsSync(PDF_DIR)) {
+    fs.mkdirSync(PDF_DIR, { recursive: true });
+  }
+}
+
+function cleanupOldPdfs() {
+  try {
+    ensurePdfDir();
+    const now = Date.now();
+    for (const file of fs.readdirSync(PDF_DIR)) {
+      const fullPath = path.join(PDF_DIR, file);
+      const stat = fs.statSync(fullPath);
+      if (stat.isFile() && now - stat.mtimeMs > PDF_MAX_AGE_MS) {
+        fs.unlinkSync(fullPath);
+      }
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function sanitizeFilename(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return cleaned.toLowerCase().endsWith('.pdf') ? cleaned : `${cleaned}.pdf`;
+}
+
+function resolveWhatsAppMessageId(billType?: string, explicitId?: string): string {
+  if (explicitId && explicitId.trim()) return explicitId.trim();
+  const type = (billType || '').toLowerCase();
+  if ((type === 'credit' || type === 'return') && process.env.FAST2SMS_WA_CREDIT_MESSAGE_ID) {
+    return process.env.FAST2SMS_WA_CREDIT_MESSAGE_ID.trim();
+  }
+  if ((type === 'cash' || type === 'quick') && process.env.FAST2SMS_WA_CASH_MESSAGE_ID) {
+    return process.env.FAST2SMS_WA_CASH_MESSAGE_ID.trim();
+  }
+  if (type === 'receipt' && process.env.FAST2SMS_WA_RECEIPT_MESSAGE_ID) {
+    return process.env.FAST2SMS_WA_RECEIPT_MESSAGE_ID.trim();
+  }
+  if (type === 'transport' && process.env.FAST2SMS_WA_TRANSPORT_MESSAGE_ID) {
+    return process.env.FAST2SMS_WA_TRANSPORT_MESSAGE_ID.trim();
+  }
+  if (type === 'cash' || type === 'quick') {
+    return (process.env.FAST2SMS_WA_MESSAGE_ID || '49863').trim();
+  }
+  return (process.env.FAST2SMS_WA_MESSAGE_ID || '49861').trim();
+}
 
 // Send SMS
 router.post('/send', async (req, res) => {
@@ -13,42 +84,184 @@ router.post('/send', async (req, res) => {
     return;
   }
 
-  const logLine = `[${new Date().toISOString()}] To: ${phone} | Message: ${message}\n`;
-  const logFile = path.join(__dirname, '../../../sms_logs.txt');
+  const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
+  if (cleanPhone.length !== 10) {
+    res.status(400).json({ error: 'Valid 10-digit phone number is required' });
+    return;
+  }
 
-  // Fast2SMS actual call
+  const logLine = `[${new Date().toISOString()}] SMS To: ${cleanPhone} | Message: ${message}`;
+
   try {
-    const fetchFn = globalThis.fetch;
-    const response = await fetchFn("https://www.fast2sms.com/dev/bulkV2", {
-      method: "POST",
+    const response = await globalThis.fetch('https://www.fast2sms.com/dev/bulkV2', {
+      method: 'POST',
       headers: {
-        "authorization": "CG9UkidHO7tnesDPzu4vbALWxlf1oyEXp6gBRm3QSqc0YTF8VZpN89oXdSfTHDwk6Ls4EzGKY32jqrVa",
-        "Content-Type": "application/json"
+        authorization: getFast2SmsKey(),
+        'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        route: "q",
-        message: message,
-        language: "english",
+        route: 'q',
+        message,
+        language: 'english',
         flash: 0,
-        numbers: phone,
-      })
+        numbers: cleanPhone,
+      }),
     });
-    
-    const data = await response.json();
-    console.log(`[FAST2SMS RESPONSE]`, data);
-    
-    // Log to file as well
-    fs.appendFileSync(logFile, `${logLine.trim()} | SUCCESS: ${JSON.stringify(data)}\n`, 'utf8');
-    
+
+    const data: any = await response.json();
+    console.log('[FAST2SMS RESPONSE]', data);
+    appendLog(`${logLine} | RESPONSE: ${JSON.stringify(data)}`);
+
     if (data.return) {
       res.json({ success: true, message: 'SMS sent successfully', fast2sms: data });
     } else {
-      res.status(500).json({ error: 'Fast2SMS rejected request', details: data });
+      res.status(500).json({ error: data.message || 'Fast2SMS rejected request', details: data });
     }
   } catch (err: any) {
     console.error('Fast2SMS Error', err);
-    fs.appendFileSync(logFile, `${logLine.trim()} | ERROR: ${err.message}\n`, 'utf8');
+    appendLog(`${logLine} | ERROR: ${err.message}`);
     res.status(500).json({ error: 'Failed to send SMS', details: err.message });
+  }
+});
+
+// Serve generated bill PDFs publicly (used as media_url for Fast2SMS WhatsApp)
+router.get('/pdf/:filename', (req, res) => {
+  const safeName = path.basename(req.params.filename || '');
+  if (!safeName || !safeName.toLowerCase().endsWith('.pdf')) {
+    res.status(400).json({ error: 'Invalid PDF filename' });
+    return;
+  }
+  const filePath = path.join(PDF_DIR, safeName);
+  if (!fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'PDF not found or expired' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+  res.sendFile(filePath);
+});
+
+// Check WhatsApp configuration status
+router.get('/whatsapp/status', (req, res) => {
+  const baseUrl = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  res.json({
+    hasApiKey: Boolean(getFast2SmsKey()),
+    hasDefaultTemplate: Boolean(resolveWhatsAppMessageId()),
+    hasCreditTemplate: Boolean(resolveWhatsAppMessageId('credit')),
+    hasCashTemplate: Boolean(resolveWhatsAppMessageId('cash')),
+    hasReceiptTemplate: Boolean(resolveWhatsAppMessageId('receipt')),
+    hasTransportTemplate: Boolean(resolveWhatsAppMessageId('transport')),
+    hasHttpsPublicUrl: baseUrl.startsWith('https://'),
+    publicBaseUrl: baseUrl,
+  });
+});
+
+// Send WhatsApp template message with attached Bill PDF
+router.post('/whatsapp', async (req, res) => {
+  const { phone, billType, billNo, pdfBase64, filename, messageId, variablesValues } = req.body;
+
+  if (!phone) {
+    res.status(400).json({ error: 'Phone number is required' });
+    return;
+  }
+
+  const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
+  if (cleanPhone.length !== 10) {
+    res.status(400).json({ error: 'Valid 10-digit phone number is required' });
+    return;
+  }
+
+  let mediaUrl = '';
+  let documentFilename = '';
+
+  try {
+    if (pdfBase64) {
+      cleanupOldPdfs();
+      ensurePdfDir();
+      const base64Clean = String(pdfBase64).replace(/^data:application\/pdf;base64,/, '');
+      const pdfBuffer = Buffer.from(base64Clean, 'base64');
+      const rawName = filename || `${billType || 'Bill'}-${billNo || Date.now()}.pdf`;
+      documentFilename = sanitizeFilename(rawName);
+      const token = crypto.randomBytes(6).toString('hex');
+      const storedFilename = `${token}-${documentFilename}`;
+      fs.writeFileSync(path.join(PDF_DIR, storedFilename), pdfBuffer);
+
+      const publicBase = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+      mediaUrl = `${publicBase}/api/sms/pdf/${storedFilename}`;
+    }
+
+    const resolvedTemplateId = resolveWhatsAppMessageId(billType, messageId);
+    if (!resolvedTemplateId) {
+      res.status(400).json({
+        error:
+          'WhatsApp Document template ID is not configured yet. Create an approved Document-header template in Fast2SMS and set FAST2SMS_WA_MESSAGE_ID in backend/.env.',
+        mediaUrl,
+        pdfSaved: Boolean(mediaUrl),
+      });
+      return;
+    }
+
+    const params = new URLSearchParams({
+      message_id: resolvedTemplateId,
+      numbers: cleanPhone,
+    });
+
+    if (process.env.FAST2SMS_WA_PHONE_NUMBER_ID) {
+      params.set('phone_number_id', process.env.FAST2SMS_WA_PHONE_NUMBER_ID.trim());
+    }
+    if (variablesValues !== undefined && variablesValues !== null && String(variablesValues).trim() !== '') {
+      params.set('variables_values', String(variablesValues).trim());
+    }
+    if (mediaUrl) {
+      params.set('media_url', mediaUrl);
+      if (documentFilename) {
+        params.set('document_filename', documentFilename);
+      }
+    }
+
+    const url = `https://www.fast2sms.com/dev/whatsapp?${params.toString()}`;
+    const logLine = `[${new Date().toISOString()}] WHATSAPP To: ${cleanPhone} | Template: ${resolvedTemplateId} | PDF: ${mediaUrl}`;
+
+    const response = await globalThis.fetch(url, {
+      method: 'GET',
+      headers: {
+        authorization: getFast2SmsKey(),
+      },
+    });
+
+    const rawText = await response.text();
+    let data: any;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = { raw: rawText };
+    }
+
+    console.log('[FAST2SMS WHATSAPP RESPONSE]', data);
+    appendLog(`${logLine} | RESPONSE: ${JSON.stringify(data)}`);
+
+    if (response.ok && data.return !== false && !data.error) {
+      res.json({
+        success: true,
+        message: 'WhatsApp message & PDF sent successfully',
+        mediaUrl,
+        fast2sms: data,
+      });
+    } else {
+      const hint =
+        mediaUrl && !mediaUrl.startsWith('https://')
+          ? ' (Note: Fast2SMS/Meta requires an HTTPS media_url. Set PUBLIC_BASE_URL=https://... in backend/.env.)'
+          : '';
+      res.status(400).json({
+        error: `${data.message || data.error || 'Fast2SMS WhatsApp rejected request'}${hint}`,
+        mediaUrl,
+        details: data,
+      });
+    }
+  } catch (err: any) {
+    console.error('Fast2SMS WhatsApp Error', err);
+    appendLog(`[${new Date().toISOString()}] WHATSAPP To: ${cleanPhone} | ERROR: ${err.message}`);
+    res.status(500).json({ error: 'Failed to send WhatsApp message', mediaUrl, details: err.message });
   }
 });
 

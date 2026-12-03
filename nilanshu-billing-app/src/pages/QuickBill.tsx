@@ -4,11 +4,14 @@ import { BillLineItem, useStore } from '../store/useStore';
 import { numberToWords } from '../utils/numberToWords';
 import { getLocalDateString } from '../utils/dateUtils';
 import { getNextBillNumber } from '../utils/billNumber';
+import { sendBillWhatsApp } from '../utils/billPdf';
 
 export default function QuickBill({ viewBill }: { viewBill?: any }) {
   const { settings, updateSettings, createBill, updateBill, showDialog } = useStore();
   const [items, setItems] = useState<BillLineItem[]>([]);
   const [billNo, setBillNo] = useState('');
+  const billCanvasRef = useRef<HTMLDivElement>(null);
+  const [sendingWa, setSendingWa] = useState(false);
 
   // Auto-fill next bill number
   useEffect(() => {
@@ -193,6 +196,33 @@ export default function QuickBill({ viewBill }: { viewBill?: any }) {
     });
   };
 
+  const handleSendWhatsApp = () => {
+    showDialog({
+      title: 'Send WhatsApp PDF',
+      message: 'Enter customer WhatsApp number:',
+      type: 'prompt',
+      defaultValue: '+91 ',
+      onConfirm: async (phone?: string) => {
+        if (!phone || !billCanvasRef.current) return;
+        setSendingWa(true);
+        try {
+          await sendBillWhatsApp({
+            element: billCanvasRef.current,
+            phone,
+            billType: 'quick',
+            billNo: billNo || 'N/A',
+            amount: grandTotal,
+          });
+          showDialog({ title: 'WhatsApp Sent', message: 'WhatsApp Quick Bill PDF sent successfully!', type: 'alert' });
+        } catch (err: any) {
+          showDialog({ title: 'WhatsApp Failed', message: err.message || 'Failed to send WhatsApp', type: 'alert' });
+        } finally {
+          setSendingWa(false);
+        }
+      }
+    });
+  };
+
   return (
     <div className="p-4 md:p-8 min-h-screen flex flex-col items-center overflow-x-auto w-full">
       <div className="mb-6 w-[210mm] flex-shrink-0 flex justify-between items-center no-print">
@@ -227,6 +257,13 @@ export default function QuickBill({ viewBill }: { viewBill?: any }) {
           <button onClick={handleSendSMS} className="whitespace-nowrap bg-amber-500 text-white px-4 py-2 rounded-lg hover:bg-amber-600 font-medium shadow-sm transition-colors text-sm no-print">
             Send SMS
           </button>
+          <button
+            onClick={handleSendWhatsApp}
+            disabled={sendingWa}
+            className="whitespace-nowrap bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 font-medium shadow-sm transition-colors text-sm disabled:opacity-50 no-print"
+          >
+            {sendingWa ? 'Sending PDF...' : 'Send WhatsApp'}
+          </button>
           <button 
             onClick={handlePrint}
             disabled={!viewBill && (hasUnsavedChanges || !createdBillId)}
@@ -238,7 +275,7 @@ export default function QuickBill({ viewBill }: { viewBill?: any }) {
       </div>
 
       {/* Bill Canvas */}
-      <div className="a4-page border border-border print:border-black p-6 relative flex flex-col">
+      <div ref={billCanvasRef} className="a4-page border border-border print:border-black p-6 relative flex flex-col">
 
         <div className="text-center flex flex-col items-center relative px-2 pt-2 pb-0.5 border-b-2 border-black">
           <img src="/logo.png" alt="Logo" className="absolute left-2 top-2 w-20 h-20 object-contain" />

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { BillEngine } from '../components/BillEngine/BillEngine';
-import { BillLineItem, useStore } from '../store/useStore';
+import { BillLineItem, Party, useStore } from '../store/useStore';
 import { checkBillNumberExists, getNextBillNumber, getNextBillNumberSync } from '../utils/billNumber';
 import { getLocalDateString } from '../utils/dateUtils';
 import { numberToWords } from '../utils/numberToWords';
 import { balanceBeforeBill } from '../utils/partyBalance';
+import { sendBillWhatsApp } from '../utils/billPdf';
 
 export default function CreditBill({ type = 'credit', viewBill }: { type?: 'credit' | 'return', viewBill?: any }) {
   const { parties, transporters, settings, updateSettings, createBill, updateBill, showDialog } = useStore();
@@ -31,6 +32,8 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
   
   const [transporterDropdownOpen, setTransporterDropdownOpen] = useState(false);
   const transporterDropdownRef = useRef<HTMLDivElement>(null);
+  const billCanvasRef = useRef<HTMLDivElement>(null);
+  const [sendingWa, setSendingWa] = useState(false);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -129,25 +132,38 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
     }));
   };
 
+  const selectParty = (foundParty: Party) => {
+    setBuyerName(foundParty.name);
+    setBuyerPhone(foundParty.phone || '');
+    const formattedAddress = (foundParty.address || '')
+      .replace(/ \| PIN:/g, '\nPIN:')
+      .replace(/ \| Dist:/g, '\nDist:');
+    setBuyerAddress(formattedAddress);
+    const discount = foundParty.discountPercentage || 0;
+    applyGlobalDiscount(discount);
+    setPartyId(foundParty.id);
+
+    // Auto-fill consignee details
+    setConsigneeName(foundParty.name);
+    setConsigneeAddress(formattedAddress);
+    setConsigneeState('19'); // Default WB state code
+    setBuyerState('19');
+  };
+
   // Search Party by Phone or Name
   const handlePartyLookup = (val: string, field: 'phone' | 'name') => {
     if (field === 'phone') setBuyerPhone(val);
     if (field === 'name') setBuyerName(val);
 
-    const foundParty = parties.find(p => p.phone === val || p.name.toLowerCase() === val.toLowerCase());
+    const trimmed = val.trim();
+    const foundParty = trimmed
+      ? parties.find(p =>
+          (p.phone && p.phone.trim() === trimmed) ||
+          p.name.toLowerCase() === trimmed.toLowerCase()
+        )
+      : undefined;
     if (foundParty) {
-      setBuyerName(foundParty.name);
-      setBuyerPhone(foundParty.phone);
-      setBuyerAddress(foundParty.address.replace(/ \| PIN:/g, '\nPIN:').replace(/ \| Dist:/g, '\nDist:'));
-      const discount = foundParty.discountPercentage || 0;
-      applyGlobalDiscount(discount);
-      setPartyId(foundParty.id);
-
-      // Auto-fill consignee details
-      setConsigneeName(foundParty.name);
-      setConsigneeAddress(foundParty.address.replace(/ \| PIN:/g, '\nPIN:').replace(/ \| Dist:/g, '\nDist:'));
-      setConsigneeState('19'); // Default WB state code
-      setBuyerState('19');
+      selectParty(foundParty);
     } else {
       setPartyId(null);
       applyGlobalDiscount(0);
@@ -405,6 +421,31 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
     }
   };
 
+  const handleSendWhatsApp = async () => {
+    if (!buyerPhone) {
+      showDialog({ title: 'Missing Info', message: "Please enter customer's phone number first.", type: 'alert' });
+      return;
+    }
+    if (!billCanvasRef.current) return;
+    setSendingWa(true);
+    try {
+      await sendBillWhatsApp({
+        element: billCanvasRef.current,
+        phone: buyerPhone,
+        billType: type === 'return' ? 'return' : 'credit',
+        billNo: invoiceNo || 'N/A',
+        buyerName,
+        amount: grandTotal,
+      });
+      showDialog({ title: 'WhatsApp Sent', message: `WhatsApp bill PDF sent to ${buyerName || 'customer'}!`, type: 'alert' });
+    } catch (err: any) {
+      console.error(err);
+      showDialog({ title: 'WhatsApp Failed', message: err.message || 'Failed to send WhatsApp', type: 'alert' });
+    } finally {
+      setSendingWa(false);
+    }
+  };
+
   return (
     <div className="p-4 md:p-8 min-h-screen flex flex-col items-center overflow-x-auto w-full relative">
       {/* Header Controls (No Print) */}
@@ -462,6 +503,13 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
               Send SMS
             </button>
           )}
+          <button
+            onClick={handleSendWhatsApp}
+            disabled={sendingWa}
+            className="whitespace-nowrap bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 font-medium shadow-sm transition-colors text-sm disabled:opacity-50"
+          >
+            {sendingWa ? 'Sending PDF...' : 'Send WhatsApp'}
+          </button>
           <button 
             onClick={handlePrint} 
             disabled={!viewBill && (hasUnsavedChanges || !createdBillId)}
@@ -473,7 +521,7 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
       </div>
 
       {/* Bill Canvas */}
-      <div className="a4-page border-2 border-border print:border-black relative flex flex-col">
+      <div ref={billCanvasRef} className="a4-page border-2 border-border print:border-black relative flex flex-col">
 
         {/* Stamps overlay */}
         {showPaidStamp && (
@@ -539,19 +587,19 @@ export default function CreditBill({ type = 'credit', viewBill }: { type?: 'cred
                 {partyDropdownOpen && parties.filter(p => {
                   const isSelectedMatch = partyId && parties.find(x => x.id === partyId)?.name === buyerName;
                   if (isSelectedMatch) return true;
-                  return p.name.toLowerCase().includes(buyerName.toLowerCase()) || p.phone.includes(buyerName);
+                  return p.name.toLowerCase().includes(buyerName.toLowerCase()) || (p.phone || '').includes(buyerName);
                 }).length > 0 && (
                   <div className="absolute top-full left-0 mt-1 w-[400px] max-w-[90vw] bg-background border border-border shadow-xl rounded-md z-50 max-h-60 overflow-y-auto no-print text-sm text-left">
                     {parties.filter(p => {
                       const isSelectedMatch = partyId && parties.find(x => x.id === partyId)?.name === buyerName;
                       if (isSelectedMatch) return true;
-                      return p.name.toLowerCase().includes(buyerName.toLowerCase()) || p.phone.includes(buyerName);
+                      return p.name.toLowerCase().includes(buyerName.toLowerCase()) || (p.phone || '').includes(buyerName);
                     }).map(p => (
                       <div
                         key={p.id}
                         className="px-3 py-2 hover:bg-blue-600 hover:text-white cursor-pointer transition-colors border-b border-gray-100 last:border-0 flex justify-between items-center"
                         onClick={() => {
-                          handlePartyLookup(p.phone, 'phone');
+                          selectParty(p);
                           setPartyDropdownOpen(false);
                         }}
                       >

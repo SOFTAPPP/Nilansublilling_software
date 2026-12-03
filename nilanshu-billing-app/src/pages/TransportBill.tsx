@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useStore } from '../store/useStore';
+import { Party, Transporter, useStore } from '../store/useStore';
 import { getNextBillNumber } from '../utils/billNumber';
+import { sendBillWhatsApp } from '../utils/billPdf';
 
 const DEFAULT_MATERIAL = 'CHILDREN BOOK';
 
@@ -129,71 +130,67 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
     }
   }, [viewBill]);
 
-  const handlePartyLookup = (val: string) => {
-    const p = parties.find(p => p.phone === val || p.name.toLowerCase() === val.toLowerCase());
-    if (p) {
-      setPartyId(p.id);
-      setBuyerName(p.name);
-      setBuyerProprietor(p.proprietorName || '');
-      setBuyerMob(p.phone || '');
-      
-      let parsedAddress = p.address || '';
-      let parsedDistrict = '';
-      let parsedPin = '';
-      let parsedState = '';
+  const selectParty = (p: Party) => {
+    setPartyId(p.id);
+    setBuyerName(p.name);
+    setBuyerProprietor(p.proprietorName || '');
+    setBuyerMob(p.phone || '');
 
-      const stateMatch = parsedAddress.match(/ \| State: (.*)$/);
-      if (stateMatch) {
-        parsedState = stateMatch[1].trim();
-        parsedAddress = parsedAddress.replace(stateMatch[0], '');
-      }
+    let parsedAddress = p.address || '';
+    let parsedDistrict = '';
+    let parsedPin = '';
+    let parsedState = '';
 
-      const pinMatch = parsedAddress.match(/ \| PIN: (.*)$/);
-      if (pinMatch) {
-        parsedPin = pinMatch[1].trim();
-        parsedAddress = parsedAddress.replace(pinMatch[0], '');
-      }
-
-      const distMatch = parsedAddress.match(/ \| Dist: (.*)$/);
-      if (distMatch) {
-        parsedDistrict = distMatch[1].trim();
-        parsedAddress = parsedAddress.replace(distMatch[0], '');
-      }
-
-      setBuyerAddress(parsedAddress.trim());
-      setBuyerDistrict(parsedDistrict);
-      setBuyerPin(parsedPin);
-      setBuyerState(parsedState);
+    const stateMatch = parsedAddress.match(/ \| State: (.*)$/);
+    if (stateMatch) {
+      parsedState = stateMatch[1].trim();
+      parsedAddress = parsedAddress.replace(stateMatch[0], '');
     }
+
+    const pinMatch = parsedAddress.match(/ \| PIN: (.*)$/);
+    if (pinMatch) {
+      parsedPin = pinMatch[1].trim();
+      parsedAddress = parsedAddress.replace(pinMatch[0], '');
+    }
+
+    const distMatch = parsedAddress.match(/ \| Dist: (.*)$/);
+    if (distMatch) {
+      parsedDistrict = distMatch[1].trim();
+      parsedAddress = parsedAddress.replace(distMatch[0], '');
+    }
+
+    setBuyerAddress(parsedAddress.trim());
+    setBuyerDistrict(parsedDistrict);
+    setBuyerPin(parsedPin);
+    setBuyerState(parsedState);
   };
 
-  const handleTransporterLookup = (val: string) => {
-    const t = transporters.find(t => t.phone === val || t.name.toLowerCase() === val.toLowerCase());
-    if (t) {
-      setTransporterId(t.id);
-      setTransporterName(t.name);
-      setTransporterPhone(t.phone);
-      
-      let parsedAddress = t.address || '';
-      let parsedVehicle = '';
-      
-      const vMatch = parsedAddress.match(/ \| Vehicle: (.*?)(?= \| Route:|$)/);
-      const rMatch = parsedAddress.match(/ \| Route: (.*)$/);
-      
-      if (vMatch) {
-        parsedVehicle = vMatch[1].trim();
-        parsedAddress = parsedAddress.replace(vMatch[0], '');
-      }
-      if (rMatch) {
-        parsedAddress = parsedAddress.replace(rMatch[0], '');
-      }
+  const selectTransporter = (t: Transporter) => {
+    setTransporterId(t.id);
+    setTransporterName(t.name);
+    setTransporterPhone(t.phone || '');
 
-      setTransporterAddress(parsedAddress.trim());
-      setVehicleNo(parsedVehicle);
+    let parsedAddress = t.address || '';
+    let parsedVehicle = '';
+
+    const vMatch = parsedAddress.match(/ \| Vehicle: (.*?)(?= \| Route:|$)/);
+    const rMatch = parsedAddress.match(/ \| Route: (.*)$/);
+
+    if (vMatch) {
+      parsedVehicle = vMatch[1].trim();
+      parsedAddress = parsedAddress.replace(vMatch[0], '');
     }
+    if (rMatch) {
+      parsedAddress = parsedAddress.replace(rMatch[0], '');
+    }
+
+    setTransporterAddress(parsedAddress.trim());
+    setVehicleNo(parsedVehicle);
   };
 
   const [createdBillId, setCreatedBillId] = useState<string | null>(null);
+  const billCanvasRef = useRef<HTMLDivElement>(null);
+  const [sendingWa, setSendingWa] = useState(false);
 
   const handleSave = () => {
     try {
@@ -275,6 +272,31 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
     }
   };
 
+  const handleSendWhatsApp = async () => {
+    if (!buyerMob) {
+      showDialog({ title: 'Missing Info', message: "Please enter customer's mobile number first.", type: 'alert' });
+      return;
+    }
+    if (!billCanvasRef.current) return;
+    setSendingWa(true);
+    try {
+      await sendBillWhatsApp({
+        element: billCanvasRef.current,
+        phone: buyerMob,
+        billType: 'transport',
+        billNo: billNo || 'N/A',
+        buyerName,
+        amount: value,
+      });
+      showDialog({ title: 'WhatsApp Sent', message: `WhatsApp Transport Bill PDF sent to ${buyerName || 'customer'}!`, type: 'alert' });
+    } catch (err: any) {
+      console.error(err);
+      showDialog({ title: 'WhatsApp Failed', message: err.message || 'Failed to send WhatsApp', type: 'alert' });
+    } finally {
+      setSendingWa(false);
+    }
+  };
+
   const handlePrint = () => {
     window.print();
   };
@@ -294,6 +316,9 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
               </button>
               <button onClick={handleSendSMS} className="whitespace-nowrap bg-amber-500 text-white px-4 py-2 rounded-lg hover:bg-amber-600 font-medium shadow-sm transition-colors text-sm no-print">
                 Send SMS
+              </button>
+              <button onClick={handleSendWhatsApp} disabled={sendingWa} className="whitespace-nowrap bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 font-medium shadow-sm transition-colors text-sm disabled:opacity-50 no-print">
+                {sendingWa ? 'Sending PDF...' : 'Send WhatsApp'}
               </button>
               <button 
                 onClick={() => {
@@ -329,7 +354,7 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
       </div>
 
       <div className="print:block" style={{ pageBreakInside: 'avoid' }}>
-        <div className="w-[210mm] border-2 border-foreground print:border-black relative flex flex-col bg-card text-foreground print:bg-white print:text-black overflow-hidden print:w-full print:m-0 print:border-0" style={{ pageBreakInside: 'avoid' }}>
+        <div ref={billCanvasRef} className="w-[210mm] border-2 border-foreground print:border-black relative flex flex-col bg-card text-foreground print:bg-white print:text-black overflow-hidden print:w-full print:m-0 print:border-0" style={{ pageBreakInside: 'avoid' }}>
         {showPaidStamp && (
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-12 text-green-600 border-4 border-green-600 rounded-full w-64 h-64 flex items-center justify-center opacity-60 pointer-events-none z-0">
             <span className="text-6xl font-bold uppercase tracking-widest">PAID</span>
@@ -388,11 +413,12 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
                     placeholder="Auto-fill from saved parties..." 
                   />
                 </div>
-                {partyDropdownOpen && parties.filter(p => p.name.toLowerCase().includes(partySearch.toLowerCase()) || p.phone.includes(partySearch)).length > 0 && (
+                {partyDropdownOpen && parties.filter(p => p.name.toLowerCase().includes(partySearch.toLowerCase()) || (p.phone || '').includes(partySearch)).length > 0 && (
                   <div className="absolute top-full left-0 mt-1 w-full bg-background text-foreground border shadow-xl z-50 max-h-40 overflow-y-auto no-print text-sm">
-                    {parties.filter(p => p.name.toLowerCase().includes(partySearch.toLowerCase()) || p.phone.includes(partySearch)).map(p => (
-                      <div key={p.id} className="px-3 py-2 hover:bg-blue-600 hover:text-white cursor-pointer border-b" onClick={() => { handlePartyLookup(p.phone); setPartySearch(''); setPartyDropdownOpen(false); }}>
+                    {parties.filter(p => p.name.toLowerCase().includes(partySearch.toLowerCase()) || (p.phone || '').includes(partySearch)).map(p => (
+                      <div key={p.id} className="px-3 py-2 hover:bg-blue-600 hover:text-white cursor-pointer border-b flex justify-between items-center" onClick={() => { selectParty(p); setPartySearch(''); setPartyDropdownOpen(false); }}>
                         <div className="font-bold">{p.name}</div>
+                        {p.phone && <div className="text-xs opacity-80">{p.phone}</div>}
                       </div>
                     ))}
                   </div>
@@ -447,11 +473,12 @@ export default function TransportBill({ viewBill }: { viewBill?: any }) {
                     placeholder="Auto-fill from saved transporters..." 
                   />
                 </div>
-                {transporterDropdownOpen && transporters.filter(t => t.name.toLowerCase().includes(transporterSearch.toLowerCase()) || t.phone.includes(transporterSearch)).length > 0 && (
+                {transporterDropdownOpen && transporters.filter(t => t.name.toLowerCase().includes(transporterSearch.toLowerCase()) || (t.phone || '').includes(transporterSearch)).length > 0 && (
                   <div className="absolute top-full left-0 mt-1 w-full bg-background text-foreground border shadow-xl z-50 max-h-40 overflow-y-auto no-print text-sm">
-                    {transporters.filter(t => t.name.toLowerCase().includes(transporterSearch.toLowerCase()) || t.phone.includes(transporterSearch)).map(t => (
-                      <div key={t.id} className="px-3 py-2 hover:bg-blue-600 hover:text-white cursor-pointer border-b" onClick={() => { handleTransporterLookup(t.phone); setTransporterSearch(''); setTransporterDropdownOpen(false); }}>
+                    {transporters.filter(t => t.name.toLowerCase().includes(transporterSearch.toLowerCase()) || (t.phone || '').includes(transporterSearch)).map(t => (
+                      <div key={t.id} className="px-3 py-2 hover:bg-blue-600 hover:text-white cursor-pointer border-b flex justify-between items-center" onClick={() => { selectTransporter(t); setTransporterSearch(''); setTransporterDropdownOpen(false); }}>
                         <div className="font-bold">{t.name}</div>
+                        {t.phone && <div className="text-xs opacity-80">{t.phone}</div>}
                       </div>
                     ))}
                   </div>
